@@ -180,6 +180,7 @@ def publish_control(
     vx_scale: see clamp_control (Stage 1 straight approach).
     hold_axes (x, y, yaw): a True axis is set to 0 (not corrected) after the
     LQR / wz_override and before the clamp, so min_v* does not raise it.
+    The caller passes effective_hold_axes(in_tol, per_axis_hold mask).
     None = all axes corrected.
     min_vw_move: see clamp_control (wz minimum while vx or vy is non-zero).
     """
@@ -222,6 +223,25 @@ def axes_in_tolerance(target: Optional[Dict[str, float]], tol) -> Tuple[bool, bo
         abs(float(target.get('y_error', 0.0))) <= tol.y,
         abs(float(target.get('yaw_error', 0.0))) <= tol.yaw,
     )
+
+
+def stage_hold_mask(stage_enabled: bool,
+                    mask: Tuple[bool, bool, bool]) -> Tuple[bool, bool, bool]:
+    """control.per_axis_hold mask for one stage: all False if per_axis_hold_stages disables it."""
+    return tuple(mask) if stage_enabled else (False, False, False)
+
+
+def effective_hold_axes(in_tol: Tuple[bool, bool, bool],
+                        mask: Tuple[bool, bool, bool]) -> Tuple[bool, bool, bool]:
+    """Per axis: held (sent 0) only if within tolerance and enabled in control.per_axis_hold."""
+    return tuple(bool(t and m) for t, m in zip(in_tol, mask))
+
+
+def axis_hold_labels(in_tol: Tuple[bool, bool, bool], mask: Tuple[bool, bool, bool]) -> str:
+    """Log text, e.g. 'x=off y=off yaw=hold': off = not enabled, hold / fix = within / outside."""
+    return ' '.join(
+        f'{n}={"off" if not m else ("hold" if t else "fix")}'
+        for n, t, m in zip(('x', 'y', 'yaw'), in_tol, mask))
 
 
 def in_tolerance(target: Optional[Dict[str, float]], tol) -> bool:

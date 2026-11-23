@@ -227,17 +227,39 @@ def parse_stage1_approach(data: dict) -> Stage1Approach:
     return Stage1Approach(enabled=enabled, **values)
 
 
-def parse_per_axis_hold(data: dict) -> bool:
-    """control.per_axis_hold (required bool) of a config from load_config().
+def parse_per_axis_hold(data: dict) -> Tuple[bool, bool, bool]:
+    """control.per_axis_hold (required [x, y, yaw] list of 3 bools) of a config from load_config().
 
-    True: in Stage 1 / 2 each axis within its stage tolerance gets 0 (not
-    corrected); with all three within, one zero command is sent and nothing
-    more until an axis leaves. Raises ValueError if missing or not a bool.
+    In Stage 1 / 2 an axis whose flag is true and that is within its stage
+    tolerance gets 0 (not corrected); only with all three flags true and all
+    three within is no command sent until an axis leaves. Returns (x, y, yaw).
+    Overridden per stage by control.per_axis_hold_stages (a false stage holds
+    no axis). Raises ValueError if missing, not a list, not 3 long or an item
+    not a bool.
     """
     v = data.get('control', {}).get('per_axis_hold')
-    if not isinstance(v, bool):
-        raise ValueError(f'control.per_axis_hold must be a bool, got {type(v).__name__!r}')
-    return v
+    if not (isinstance(v, list) and len(v) == 3 and all(isinstance(b, bool) for b in v)):
+        raise ValueError(
+            'control.per_axis_hold must be a list of 3 bools [x, y, yaw] '
+            f'(e.g. [true, true, true] = hold all axes), got {v!r}')
+    return tuple(v)
+
+
+def parse_per_axis_hold_stages(data: dict) -> Dict[str, bool]:
+    """control.per_axis_hold_stages (required {"stage1": bool, "stage2": bool}).
+
+    Takes precedence over control.per_axis_hold: a false stage holds no axis
+    (as [false, false, false]); a true stage uses the per_axis_hold mask.
+    Returns {'stage1': bool, 'stage2': bool}. Raises ValueError if missing,
+    not an object, keys other than exactly stage1 / stage2, or a value not a bool.
+    """
+    v = data.get('control', {}).get('per_axis_hold_stages')
+    if not (isinstance(v, dict) and set(v) == {'stage1', 'stage2'}
+            and all(isinstance(b, bool) for b in v.values())):
+        raise ValueError(
+            'control.per_axis_hold_stages must be an object {"stage1": bool, "stage2": bool} '
+            f'(false = no axis hold in that stage), got {v!r}')
+    return {'stage1': v['stage1'], 'stage2': v['stage2']}
 
 
 def parse_lqr(data: dict) -> LqrConfig:

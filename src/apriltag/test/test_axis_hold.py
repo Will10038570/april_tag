@@ -1,9 +1,11 @@
-"""Stage 1 / 2 per-axis hold: axes_in_tolerance and publish_control(hold_axes=...)."""
+"""Stage 1 / 2 per-axis hold: axes_in_tolerance, the per_axis_hold mask and publish_control(hold_axes=...)."""
 
 import pytest
 
 from apriltag.domain.config_loader import StageTolerance
-from apriltag.runtime.control_flow import axes_in_tolerance, in_tolerance, publish_control
+from apriltag.runtime.control_flow import (
+    axes_in_tolerance, axis_hold_labels, effective_hold_axes, in_tolerance, publish_control,
+    stage_hold_mask)
 
 TOL = StageTolerance(x=0.05, y=0.03, yaw=0.04, hold_seconds=1.0)
 MAX = dict(max_vx=0.1, max_vy=0.1, max_vw=0.05)
@@ -79,3 +81,38 @@ def test_held_yaw_overrides_probe_turn():
     assert _run((0.05, 0.05, 0.0), hold_axes=(False, False, True), wz_override=0.03)[2] == 0.0
     assert _run((0.05, 0.05, 0.0), hold_axes=(False, False, False), wz_override=0.03)[2] == \
         pytest.approx(0.03)
+
+
+@pytest.mark.parametrize('in_tol,mask,expected', [
+    ((True, True, True), (False, False, True), (False, False, True)),
+    ((True, True, False), (False, False, True), (False, False, False)),
+    ((True, True, True), (True, True, True), (True, True, True)),
+    ((True, False, True), (True, True, True), (True, False, True)),
+    ((True, True, True), (False, False, False), (False, False, False)),
+])
+def test_effective_hold_axes(in_tol, mask, expected):
+    assert effective_hold_axes(in_tol, mask) == expected
+
+
+@pytest.mark.parametrize('in_tol,mask,expected', [
+    ((True, True, True), (False, False, True), 'x=off y=off yaw=hold'),
+    ((True, False, False), (False, False, True), 'x=off y=off yaw=fix'),
+    ((True, False, True), (True, True, True), 'x=hold y=fix yaw=hold'),
+])
+def test_axis_hold_labels(in_tol, mask, expected):
+    assert axis_hold_labels(in_tol, mask) == expected
+
+
+@pytest.mark.parametrize('enabled,mask,expected', [
+    (True, (False, False, True), (False, False, True)),
+    (True, (True, True, True), (True, True, True)),
+    (False, (True, True, True), (False, False, False)),
+    (False, (False, False, True), (False, False, False)),
+])
+def test_stage_hold_mask(enabled, mask, expected):
+    assert stage_hold_mask(enabled, mask) == expected
+
+
+def test_disabled_stage_holds_no_axis():
+    mask = stage_hold_mask(False, (True, True, True))
+    assert effective_hold_axes((True, True, True), mask) == (False, False, False)

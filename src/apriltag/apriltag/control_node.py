@@ -26,6 +26,7 @@ from apriltag.domain.config_loader import (
     load_config,
     parse_lqr,
     parse_per_axis_hold,
+    parse_per_axis_hold_stages,
     parse_stage1_approach,
     parse_yaw_estimator,
     parse_yaw_probe,
@@ -53,8 +54,11 @@ from apriltag.runtime.cmd_flow import (
 from apriltag.runtime.control_flow import (
     approach_vx_scale,
     axes_in_tolerance,
+    axis_hold_labels,
+    effective_hold_axes,
     leave_step,
     publish_control,
+    stage_hold_mask,
     validate_speed_limits,
 )
 from apriltag.runtime.safety_guard import handle_target_lost
@@ -227,9 +231,11 @@ class AprilTagControlNode(Node):
         # Stage 1 straight approach (forward vx scaled until the robot is on
         # the approach line); required
         self._stage1_approach = parse_stage1_approach(_cfg)
-        # Stage 1 / 2: an axis within the stage tolerance is not corrected (sent 0);
-        # required
+        # Stage 1 / 2: (x, y, yaw) mask; an enabled axis within the stage tolerance
+        # is not corrected (sent 0); required
         self.per_axis_hold = parse_per_axis_hold(_cfg)
+        # per stage: false = no axis hold in that stage (overrides per_axis_hold); required
+        self.per_axis_hold_stages = parse_per_axis_hold_stages(_cfg)
         # True once the current Stage 1 run has logged that the yaw became valid
         self._approach_yaw_logged = False
 
@@ -316,7 +322,7 @@ class AprilTagControlNode(Node):
         self._stage_logger = _StageLogger(self)
         self._error_zero_since = None
         # last (x, y, yaw) hold flags logged by [axis_hold]
-        self._hold_axes_logged: Optional[tuple] = None
+        self._hold_axes_logged: Optional[str] = None
         # in-position tolerance of the running stage (None while leaving / IDLE)
         self._active_tol: Optional[StageTolerance] = None
         # set when the running goal has a result (its state is in ENDING)
@@ -452,6 +458,7 @@ class AprilTagControlNode(Node):
         validate_control_config(cfg)
         parse_stage1_approach(cfg)
         parse_per_axis_hold(cfg)
+        parse_per_axis_hold_stages(cfg)
         parse_lqr(cfg)
         parse_yaw_estimator(cfg)
         parse_yaw_probe(cfg)
@@ -482,6 +489,7 @@ class AprilTagControlNode(Node):
         self._tolerances, self._calibration = validate_control_config(cfg)
         self._stage1_approach = parse_stage1_approach(cfg)
         self.per_axis_hold = parse_per_axis_hold(cfg)
+        self.per_axis_hold_stages = parse_per_axis_hold_stages(cfg)
         # rebuilt every time: both are reset when a stage starts running anyway
         self._apply_lqr(parse_lqr(cfg))
 
@@ -530,7 +538,10 @@ class AprilTagControlNode(Node):
         tol = ', '.join(f'{k}(x={t.x:.3f}m y={t.y:.3f}m yaw={t.yaw:.3f}rad hold={t.hold_seconds:.2f}s)'
                         for k, t in self._tolerances.items())
         self.get_logger().info(self._stage() + f'[calibration] {cal}; tolerance {tol}')
-        self.get_logger().info(self._stage() + f'[axis_hold] per_axis_hold={self.per_axis_hold}')
+        self.get_logger().info(self._stage() + '[axis_hold] per_axis_hold=['
+                               + ', '.join('true' if b else 'false' for b in self.per_axis_hold) + '] stages={'
+                               + ', '.join(f'{k}={"true" if b else "false"}'
+                                           for k, b in self.per_axis_hold_stages.items()) + '}')
 
     def _transition_locked(self, new: TrackingState, step: Optional[Step], reason: str) -> bool:
         """Change state (and its step) if allowed; the caller must hold _control_lock."""
@@ -1117,12 +1128,16 @@ class AprilTagControlNode(Node):
         }
         tol = self._active_tol
         in_tol = axes_in_tolerance(done_target, tol) if tol is not None else (False, False, False)
-        hold_axes = in_tol if self.per_axis_hold else None
-        if hold_axes is not None and hold_axes != self._hold_axes_logged:
-            self._hold_axes_logged = hold_axes
+        # per_axis_hold_stages overrides the mask: a disabled stage holds no axis
+        hold_mask = stage_hold_mask(
+            self.per_axis_hold_stages['stage1' if tracking_state is S.STAGE1 else 'stage2'],
+            self.per_axis_hold)
+        hold_axes = effective_hold_axes(in_tol, hold_mask)
+        hold_labels = axis_hold_labels(in_tol, hold_mask)
+        if any(hold_mask) and hold_labels != self._hold_axes_logged:
+            self._hold_axes_logged = hold_labels
             self.get_logger().info(
-                self._stage() + '[axis_hold] '
-                + ' '.join(f'{n}={"hold" if h else "fix"}' for n, h in zip(('x', 'y', 'yaw'), hold_axes))
+                self._stage() + f'[axis_hold] {hold_labels}'
                 + f' (x_f={x_f:+.4f}, y_f={est.y_f:+.4f}, |yaw|={yaw_abs_cal:.4f})',
                 throttle_duration_sec=LOG_THROTTLE_SEC)
 
@@ -1133,7 +1148,7 @@ class AprilTagControlNode(Node):
             enabled=(tracking_state is S.STAGE1
                      and abs(x_f) <= self._tolerances['stage1'].x
                      and abs(est.y_f) <= self._tolerances['stage1'].y
-                     and not (hold_axes is not None and hold_axes[2])),
+                     and not hold_axes[2]),
             c_sign=est.c_sign,
             yaw_abs_f=est.yaw_abs_f,
         )
@@ -1145,7 +1160,7 @@ class AprilTagControlNode(Node):
         # the camera y before) or its yaw is off
         vx_scale, approach_lat, approach_src = 1.0, None, ''
         latest_plan = self.latest_plan
-        if hold_axes is None or not all(hold_axes):
+        if not all(hold_axes):
             try:
                 if tracking_state is S.STAGE1 and self._stage1_approach.enabled:
                     if est.yaw_valid:
